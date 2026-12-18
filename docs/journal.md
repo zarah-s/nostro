@@ -9,27 +9,28 @@ or before the journal existed). Running either again posts nothing new.
 Every line has a role. The chart of accounts maps roles to account codes; pass your own to
 `reconcile({ chart })` or `postJournal({ chart })`.
 
-| Role | Default account | Posted when |
-|---|---|---|
-| `cash` | `assets:stellar:<network>:<G...>` | every movement on a wallet, for its full amount |
-| `issued` | `liabilities:issued` | instead of cash, when the watched account issues the asset |
-| `receivable` | `assets:receivable` | an incoming payment is applied to an expectation |
-| `payable` | `liabilities:payable` | an outgoing payment is applied to a payout |
-| `customer_credit` | `liabilities:customer-credit` | overpaid, or paid twice: owed back to a known payer |
-| `unapplied` | `liabilities:unapplied-receipts` | money in that nobody has explained yet |
-| `unexplained` | `assets:suspense` | money out that nobody has explained yet |
-| `network_fees` | `expenses:network-fees` | transaction fees |
-| `uncategorized_income` | `income:uncategorized` | an incoming movement deliberately ignored |
-| `uncategorized_expense` | `expenses:uncategorized` | an outgoing movement deliberately ignored |
-| `deposit_clearing` | `liabilities:deposits-received` | a mint, against issued supply or wallet cash |
-| `redemption_payable` | `liabilities:redemptions-payable` | a burn, against issued supply or wallet cash |
-| `clawback` | `equity:clawback` | a clawback, against issued supply or wallet cash |
-| `due_to` | `liabilities:due-to` | an intercompany receipt |
-| `due_from` | `assets:due-from` | an intercompany payment |
-| `in_transit` | `assets:in-transit` | an internal transfer within one entity |
-| `opening_balance` | `equity:opening-balances` | an account's opening balance |
+| Role                    | Default account                   | Posted when                                                               |
+| ----------------------- | --------------------------------- | ------------------------------------------------------------------------- |
+| `cash`                  | `assets:stellar:<network>:<G...>` | every movement on a wallet, for its full amount                           |
+| `issued`                | `liabilities:issued`              | instead of cash, when the watched account issues the asset                |
+| `receivable`            | `assets:receivable`               | an incoming payment is applied to an expectation                          |
+| `payable`               | `liabilities:payable`             | an outgoing payment is applied to a payout                                |
+| `customer_credit`       | `liabilities:customer-credit`     | overpaid, or paid twice: owed back to a known payer                       |
+| `unapplied`             | `liabilities:unapplied-receipts`  | money in that nobody has explained yet                                    |
+| `unexplained`           | `assets:suspense`                 | money out that nobody has explained yet                                   |
+| `network_fees`          | `expenses:network-fees`           | transaction fees                                                          |
+| `uncategorized_income`  | `income:uncategorized`            | an incoming movement deliberately ignored                                 |
+| `uncategorized_expense` | `expenses:uncategorized`          | an outgoing movement deliberately ignored                                 |
+| `conversion`            | `equity:conversion`               | one Horizon DEX or liquidity-pool trade leg, balanced in that leg's asset |
+| `deposit_clearing`      | `liabilities:deposits-received`   | a mint, against issued supply or wallet cash                              |
+| `redemption_payable`    | `liabilities:redemptions-payable` | a burn, against issued supply or wallet cash                              |
+| `clawback`              | `equity:clawback`                 | a clawback, against issued supply or wallet cash                          |
+| `due_to`                | `liabilities:due-to`              | an intercompany receipt                                                   |
+| `due_from`              | `assets:due-from`                 | an intercompany payment                                                   |
+| `in_transit`            | `assets:in-transit`               | an internal transfer within one entity                                    |
+| `opening_balance`       | `equity:opening-balances`         | an account's opening balance                                              |
 
-Unexplained money out is a suspense *asset*, not a liability: it was usually exchanged for something
+Unexplained money out is a suspense _asset_, not a liability: it was usually exchanged for something
 (a DEX trade, a bill booked elsewhere), and sharing an account with unexplained receipts would let
 unrelated flows cancel out.
 
@@ -63,20 +64,29 @@ Dr cash · Cr `in_transit`; the clearing account nets to zero. Both legs are `ig
 `internal transfer between watched accounts`, and `doctor` replays the same entity and transfer
 context so it does not report a stale journal.
 
+Horizon trade legs are booked independently: `:sold` and `:paid` debit `conversion` against cash;
+`:bought` and `:received` credit `conversion` against cash. Each entry balances in its own asset and
+does not wait for another leg or use the wallet address as an account code. A trade leg is not
+matched to an invoice; a person-applied leg stays as applied. The next `reconcile()` dismisses open
+`UNEXPECTED_DEBIT` / `UNEXPECTED_CREDIT` exceptions on older trade legs and reclasses their existing
+entries once, leaving the cash posting untouched.
+
 ## Examples
 
-| What happened | Entry |
-|---|---|
-| 25 USDC paid INV-2 in full | Dr cash 25 · Cr receivable 25 (INV-2) |
-| 10 USDC paid from Alpha to Beta | Dr due from 10 · Cr cash 10; Dr cash 10 · Cr due to 10 |
-| 10 USDC moved between two Alpha wallets | Dr in transit 10 · Cr cash 10; Dr cash 10 · Cr in transit 10 |
-| 30 USDC paid INV-2 (25 owed) | Dr cash 30 · Cr receivable 25 (INV-2) · Cr customer credit 5 |
-| 7 USDC arrived with no memo | Dr cash 7 · Cr unapplied 7 |
-| 0.00001 XLM network fee | Dr network fees · Cr cash |
-| Later, a person applies the 7 USDC to INV-3 | **reclass:** Dr unapplied 7 · Cr receivable 7 (INV-3) |
-| Issuer mints 100 USDC to a customer | issuer: Dr deposits received 100 · Cr issued 100; customer: Dr cash 100 · Cr deposits received 100 |
-| A customer redeems 100 USDC to the issuer | customer: Dr redemptions payable 100 · Cr cash 100; issuer: Dr issued 100 · Cr redemptions payable 100 |
-| Issuer claws back 100 USDC from a holder | holder: Dr clawback 100 · Cr cash 100; issuer: Dr issued 100 · Cr clawback 100 |
+| What happened                               | Entry                                                                                                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 25 USDC paid INV-2 in full                  | Dr cash 25 · Cr receivable 25 (INV-2)                                                                  |
+| 10 USDC paid from Alpha to Beta             | Dr due from 10 · Cr cash 10; Dr cash 10 · Cr due to 10                                                 |
+| 10 USDC moved between two Alpha wallets     | Dr in transit 10 · Cr cash 10; Dr cash 10 · Cr in transit 10                                           |
+| 10 USDC sold on the DEX                     | Dr conversion 10 · Cr cash 10                                                                          |
+| 10 USDC received from a DEX trade           | Dr cash 10 · Cr conversion 10                                                                          |
+| 30 USDC paid INV-2 (25 owed)                | Dr cash 30 · Cr receivable 25 (INV-2) · Cr customer credit 5                                           |
+| 7 USDC arrived with no memo                 | Dr cash 7 · Cr unapplied 7                                                                             |
+| 0.00001 XLM network fee                     | Dr network fees · Cr cash                                                                              |
+| Later, a person applies the 7 USDC to INV-3 | **reclass:** Dr unapplied 7 · Cr receivable 7 (INV-3)                                                  |
+| Issuer mints 100 USDC to a customer         | issuer: Dr deposits received 100 · Cr issued 100; customer: Dr cash 100 · Cr deposits received 100     |
+| A customer redeems 100 USDC to the issuer   | customer: Dr redemptions payable 100 · Cr cash 100; issuer: Dr issued 100 · Cr redemptions payable 100 |
+| Issuer claws back 100 USDC from a holder    | holder: Dr clawback 100 · Cr cash 100; issuer: Dr issued 100 · Cr clawback 100                         |
 
 Mints and burns stay matchable, so an anchor can still apply a fiat deposit expectation to a mint.
 Clawbacks are ignored by matching and posted to their own account. Entries posted before these roles
@@ -120,12 +130,12 @@ requires a reason.
 
 ## Guarantees, and who enforces them
 
-| Guarantee | Every store (shared rule, before writing) | PostgreSQL itself | SQLite itself |
-|---|---|---|---|
-| Each entry balances per asset (I3) | yes | yes, at COMMIT (deferred trigger) | yes, at entry completion (triggers) |
-| Entries are never edited or deleted | yes | yes (triggers) | yes (triggers) |
-| One entry per posting number per movement | yes (compare-and-set) | yes (unique index) | yes (unique index) |
-| A movement's cash nets to 0 or its exact amount | yes | yes, at COMMIT | yes, at entry completion |
+| Guarantee                                       | Every store (shared rule, before writing) | PostgreSQL itself                 | SQLite itself                       |
+| ----------------------------------------------- | ----------------------------------------- | --------------------------------- | ----------------------------------- |
+| Each entry balances per asset (I3)              | yes                                       | yes, at COMMIT (deferred trigger) | yes, at entry completion (triggers) |
+| Entries are never edited or deleted             | yes                                       | yes (triggers)                    | yes (triggers)                      |
+| One entry per posting number per movement       | yes (compare-and-set)                     | yes (unique index)                | yes (unique index)                  |
+| A movement's cash nets to 0 or its exact amount | yes                                       | yes, at COMMIT                    | yes, at entry completion            |
 
 SQLite stores amounts as decimal text beyond 64 bits, so its triggers call the registered bigint
 aggregates `nostro_signed_sum` and `nostro_cash_sum`. An entry is complete only when its
@@ -140,9 +150,19 @@ the movement's final cash across all its entries.
 ```ts
 import { journalCsv, journalCsvRows, journalBeancountRows } from '@nostro-labs/nostro'
 
-const october = await journalCsv({ store, tenantId: 'acme', from: new Date('2026-10-01'), to: new Date('2026-11-01') })
+const october = await journalCsv({
+  store,
+  tenantId: 'acme',
+  from: new Date('2026-10-01'),
+  to: new Date('2026-11-01'),
+})
 for await (const row of journalCsvRows({ store, tenantId: 'acme' })) process.stdout.write(row) // streams
-for await (const line of journalBeancountRows({ store, tenantId: 'acme', commodityMap })) process.stdout.write(line)
+for await (const line of journalBeancountRows({
+  store,
+  tenantId: 'acme',
+  commodityMap,
+}))
+  process.stdout.write(line)
 ```
 
 One row per journal line, RFC 4180 with CRLF line endings. Columns: `entry_id`, `seq`, `kind`,
@@ -193,14 +213,14 @@ Cash lines are found by their `cash` role and the movement's account, so a custo
 opening balance comes from the account opening (`nostro open`), if there is one. Credits are
 positive and debits negative.
 
-| Element | Written |
-|---|---|
-| Header | `<?xml ...?>` then `<?OFX OFXHEADER="200" VERSION="220" ...?>` (OFX 2.2 §2.2); every element has an end tag (§2.8.1) |
+| Element         | Written                                                                                                                                              |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Header          | `<?xml ...?>` then `<?OFX OFXHEADER="200" VERSION="220" ...?>` (OFX 2.2 §2.2); every element has an end tag (§2.8.1)                                 |
 | `ACCTID` (≤ 22) | last 8 characters of the address, `-`, 13 hex characters of SHA-256 over network, address and asset: two assets of one wallet import as two accounts |
-| `FITID` | SHA-256 of tenant, ledger account code, asset, entry and line number; unchanged from earlier versions, so a file imported before does not double |
-| `NAME` (≤ 32) | the invoice references from the movement's allocations, else a short counterparty (`GABC...WXYZ`) |
-| `MEMO` (≤ 255) | the transaction hash and the entry description |
-| `LEDGERBAL` | `BALAMT` and `DTASOF` |
+| `FITID`         | SHA-256 of tenant, ledger account code, asset, entry and line number; unchanged from earlier versions, so a file imported before does not double     |
+| `NAME` (≤ 32)   | the invoice references from the movement's allocations, else a short counterparty (`GABC...WXYZ`)                                                    |
+| `MEMO` (≤ 255)  | the transaction hash and the entry description                                                                                                       |
+| `LEDGERBAL`     | `BALAMT` and `DTASOF`                                                                                                                                |
 
 `CHECKNUM` is not written. Payer memo text is never written. `CURDEF` must be an ISO 4217 code; pass
 `--currency` unless the asset code itself is one. The same statement is available from code as
@@ -325,11 +345,24 @@ import type { PostingRule } from '@nostro-labs/nostro'
 
 const rules: PostingRule[] = [
   // USDC receipts go to a dedicated USDC receivable account
-  { role: 'receivable', asset: 'USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN', account_code: 'assets:receivable-usdc' },
+  {
+    role: 'receivable',
+    asset: 'USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+    account_code: 'assets:receivable-usdc',
+  },
   // Payments from a known processor go to a clearing account
-  { role: 'unapplied', counterparty: 'GCLEAR...', account_code: 'liabilities:clearing' },
+  {
+    role: 'unapplied',
+    counterparty: 'GCLEAR...',
+    account_code: 'liabilities:clearing',
+  },
   // Expectations with metadata department=support go to a dedicated account
-  { role: 'receivable', metadataKey: 'department', metadataValue: 'support', account_code: 'assets:receivable-support' },
+  {
+    role: 'receivable',
+    metadataKey: 'department',
+    metadataValue: 'support',
+    account_code: 'assets:receivable-support',
+  },
 ]
 
 await reconcile({ store, tenantId: 'acme', rules })
@@ -337,16 +370,16 @@ await reconcile({ store, tenantId: 'acme', rules })
 
 A rule can match on:
 
-| Field | Matches |
-|---|---|
-| `role` | Line role (e.g. `receivable`) |
-| `asset` | Full asset id (e.g. `USDC:GA5Z...`) |
-| `account` | The watched Stellar account |
-| `counterparty` | The other side of the payment |
-| `direction` | `credit` or `debit` |
-| `kind` | Movement kind (`transfer`, `fee`, …) |
-| `expectationRefPrefix` | The expectation's reference starts with this string |
-| `metadataKey` + `metadataValue` | The expectation has this metadata entry |
+| Field                           | Matches                                             |
+| ------------------------------- | --------------------------------------------------- |
+| `role`                          | Line role (e.g. `receivable`)                       |
+| `asset`                         | Full asset id (e.g. `USDC:GA5Z...`)                 |
+| `account`                       | The watched Stellar account                         |
+| `counterparty`                  | The other side of the payment                       |
+| `direction`                     | `credit` or `debit`                                 |
+| `kind`                          | Movement kind (`transfer`, `fee`, …)                |
+| `expectationRefPrefix`          | The expectation's reference starts with this string |
+| `metadataKey` + `metadataValue` | The expectation has this metadata entry             |
 
 All specified fields must match (AND semantics). An empty rule matches everything and returns
 `account_code` for every line — useful as an explicit fallback.
@@ -390,7 +423,11 @@ The move is dated at the current time (like a reclass), so it never back-dates i
 ```ts
 import { trialBalance } from '@nostro-labs/nostro'
 
-const report = await trialBalance({ store, tenantId: 'acme', asOf: new Date('2026-10-31T23:59:59Z') })
+const report = await trialBalance({
+  store,
+  tenantId: 'acme',
+  asOf: new Date('2026-10-31T23:59:59Z'),
+})
 console.log(report.balanced) // true when every asset balances
 for (const line of report.lines) {
   console.log(line.account, line.asset, line.netBalance)
@@ -438,7 +475,10 @@ kind automatically. Custom codes need an explicit entry in an `AccountKindMap`:
 import { resolveKind } from '@nostro-labs/nostro'
 import type { AccountKindMap } from '@nostro-labs/nostro'
 
-const kindMap: AccountKindMap = { '1200-receivable': 'asset', '4000-income': 'income' }
+const kindMap: AccountKindMap = {
+  '1200-receivable': 'asset',
+  '4000-income': 'income',
+}
 resolveKind('1200-receivable', kindMap) // → 'asset'
 ```
 
@@ -449,7 +489,11 @@ A code with no recognisable prefix and no entry in the map throws a clear error.
 ```ts
 import { balanceSheet } from '@nostro-labs/nostro'
 
-const bs = await balanceSheet({ store, tenantId: 'acme', asOf: new Date('2026-10-31T23:59:59Z') })
+const bs = await balanceSheet({
+  store,
+  tenantId: 'acme',
+  asOf: new Date('2026-10-31T23:59:59Z'),
+})
 for (const section of bs.sections) {
   console.log(section.kind, section.accounts)
 }
@@ -500,6 +544,7 @@ Some journal entries have no on-chain movement behind them: writing off unrecove
 Reversing a manual entry is performed via `reverseManualEntry({ store, tenantId, entryId, reason, postedBy? })`, which posts equal and opposite lines.
 
 **Rules:**
+
 - Manual entries **cannot** touch `cash` or `issued` roles. Cash lines only change when money moves on the chain.
 - Entries must balance per asset (I3).
 - A non-empty `reason` is required.
@@ -515,8 +560,15 @@ Valuations express the value of movements in a reporting currency (such as USD o
 ```ts
 import { valueMovements, HorizonPriceSource, MapPriceSource } from '@nostro-labs/nostro'
 
-const priceSource = new HorizonPriceSource({ url: 'https://horizon.stellar.org' })
-await valueMovements({ store, tenantId: 'acme', priceSource, reportingAsset: USDC })
+const priceSource = new HorizonPriceSource({
+  url: 'https://horizon.stellar.org',
+})
+await valueMovements({
+  store,
+  tenantId: 'acme',
+  priceSource,
+  reportingAsset: USDC,
+})
 ```
 
 - **Price sources:** `PriceSource` interface provides `price(base, quote, timestamp)`. `HorizonPriceSource` fetches one-hour trade aggregations from Horizon. `MapPriceSource` uses an in-memory price map.
@@ -532,7 +584,12 @@ Track acquisition costs and compute capital gains or losses on asset disposals:
 ```ts
 import { costBasis } from '@nostro-labs/nostro'
 
-const report = await costBasis({ store, tenantId: 'acme', asset: NATIVE, method: 'fifo' })
+const report = await costBasis({
+  store,
+  tenantId: 'acme',
+  asset: NATIVE,
+  method: 'fifo',
+})
 ```
 
 - **Methods:** Supports FIFO (first-in, first-out) and LIFO (last-in, first-out).
@@ -552,7 +609,6 @@ const report = await costBasis({ store, tenantId: 'acme', asset: NATIVE, method:
 - **Journal reconciliation:** Unexplained money totals equal the matching ledger balances in the journal.
 
 **CLI:** `nostro report aging [--as-of YYYY-MM-DD] [--buckets 30,60,90] [--json] [--csv]`
-
 
 ## Refunds
 

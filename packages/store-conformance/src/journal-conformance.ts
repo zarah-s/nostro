@@ -117,6 +117,66 @@ export function describeJournalConformance(
       expect((await doctor({ store, tenantId: T })).findings).toEqual([])
     })
 
+    it('does not match Horizon trade legs and posts each in its own asset', async () => {
+      const invoice = await store.transaction((tx) =>
+        tx.insertExpectation({ tenantId: T, reference: 'TRADE-INVOICE', account: ACCOUNT, amount: usdc('10') }),
+      )
+      const inserted = [
+        await movement(usdc('10'), T, {
+          source: 'horizon-effects',
+          externalId: 'trade-contract:sold',
+          direction: 'debit',
+          memo: null,
+        }),
+        await movement(usdc('10'), T, {
+          source: 'horizon-effects',
+          externalId: 'trade-contract:bought',
+          memo: { type: 'text', value: 'TRADE-INVOICE' },
+        }),
+      ]
+
+      const report = await reconcile({ store, tenantId: T })
+
+      expect(report).toMatchObject({ ignored: 2, exceptions: {}, errors: [] })
+      expect((await store.getExpectation(T, invoice.id))!.status).toBe('open')
+      for (const trade of inserted) {
+        const [posted] = await store.listJournalEntries({ tenantId: T, movementId: trade.id })
+        expect(posted!.lines.map((line) => line.role)).toEqual(['cash', 'conversion'])
+        expect(posted!.lines.every((line) => line.amount.asset === trade.amount.asset)).toBe(true)
+      }
+      expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+    })
+
+    it('reclassifies an old trade exception once', async () => {
+      const trade = await movement(usdc('10'), T, {
+        source: 'horizon-effects',
+        externalId: 'trade-legacy:bought',
+        memo: null,
+      })
+      await store.transaction(async (tx) => {
+        await tx.openException({
+          tenantId: T,
+          code: 'UNEXPECTED_CREDIT',
+          movementId: trade.id,
+          account: trade.account,
+          amount: trade.amount,
+          detail: 'Old trade leg was treated as an unexpected receipt.',
+        })
+        await tx.setDisposition(T, trade.id, 'exception')
+      })
+      await post(entry(trade))
+
+      const first = await reconcile({ store, tenantId: T })
+      expect(first).toMatchObject({ processed: 1, ignored: 1, exceptions: {}, errors: [] })
+      expect(await store.listExceptions({ tenantId: T, movementId: trade.id, status: 'open' })).toEqual([])
+      expect((await store.listJournalEntries({ tenantId: T, movementId: trade.id })).map((row) => row.kind)).toEqual([
+        'initial',
+        'reclass',
+      ])
+      expect(await reconcile({ store, tenantId: T })).toMatchObject({ processed: 0, journalEntries: 0 })
+      expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+    })
+
     it('opens an account and seeds both Horizon cursors after the opening ledger', async () => {
       const occurredAt = new Date('2026-10-01T00:00:00Z')
       const opening = await openAccount(store, {

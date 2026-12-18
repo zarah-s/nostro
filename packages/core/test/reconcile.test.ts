@@ -30,11 +30,29 @@ function payment(over: Partial<NewMovement> = {}): NewMovement {
 
 /** A store with three open invoices. */
 async function invoices() {
-  const store = new MemoryStore({ now: () => new Date('2026-10-01T00:00:00Z') })
+  const store = new MemoryStore({
+    now: () => new Date('2026-10-01T00:00:00Z'),
+  })
   const [muxed, memo, plain] = await store.transaction(async (tx) => [
-    await tx.insertExpectation({ tenantId: T, reference: 'INV-1', account: ACCOUNT, amount: usdc('10'), muxedId: 1n }),
-    await tx.insertExpectation({ tenantId: T, reference: 'INV-2', account: ACCOUNT, amount: usdc('25') }),
-    await tx.insertExpectation({ tenantId: T, reference: 'INV-3', account: ACCOUNT, amount: usdc('7') }),
+    await tx.insertExpectation({
+      tenantId: T,
+      reference: 'INV-1',
+      account: ACCOUNT,
+      amount: usdc('10'),
+      muxedId: 1n,
+    }),
+    await tx.insertExpectation({
+      tenantId: T,
+      reference: 'INV-2',
+      account: ACCOUNT,
+      amount: usdc('25'),
+    }),
+    await tx.insertExpectation({
+      tenantId: T,
+      reference: 'INV-3',
+      account: ACCOUNT,
+      amount: usdc('7'),
+    }),
   ])
   return { store, muxed: muxed!, memo: memo!, plain: plain! }
 }
@@ -51,7 +69,11 @@ describe('reconcile', () => {
       payment({ muxedId: 1n }),
       payment({ amount: usdc('30'), memo: { type: 'text', value: 'inv 2' } }),
       payment({ amount: usdc('7') }),
-      payment({ kind: 'fee', direction: 'debit', amount: Money.fromRaw(100n, NATIVE) }),
+      payment({
+        kind: 'fee',
+        direction: 'debit',
+        amount: Money.fromRaw(100n, NATIVE),
+      }),
     )
 
     const report = await reconcile({ store, tenantId: T })
@@ -76,18 +98,43 @@ describe('reconcile', () => {
     expect(await status(memo.id)).toBe('settled')
     expect(await status(plain.id)).toBe('open') // suggested, not settled on amount alone
 
-    const [over] = await store.listExceptions({ tenantId: T, code: 'OVERPAYMENT' })
-    expect(over).toMatchObject({ movementId: overpaid!.id, expectationId: memo.id, status: 'open' })
+    const [over] = await store.listExceptions({
+      tenantId: T,
+      code: 'OVERPAYMENT',
+    })
+    expect(over).toMatchObject({
+      movementId: overpaid!.id,
+      expectationId: memo.id,
+      status: 'open',
+    })
     expect(over!.amount!.toString()).toBe('5.0000000')
 
-    const [suggestion] = await store.listExceptions({ tenantId: T, code: 'AMBIGUOUS_MATCH' })
+    const [suggestion] = await store.listExceptions({
+      tenantId: T,
+      code: 'AMBIGUOUS_MATCH',
+    })
     expect(JSON.stringify(suggestion!.evidence)).toContain(plain.id)
 
-    const [allocation] = await store.listAllocations({ tenantId: T, movementId: toMuxed!.id })
-    expect(allocation).toMatchObject({ expectationId: muxed.id, strategy: 'muxed_id', score: 1 })
-    expect(allocation!.decision).toMatchObject({ engineVersion: expect.any(String) })
-    expect((await store.getDecision(T, toMuxed!.id))?.snapshot.result).toMatchObject({ outcome: 'allocate', expectationId: muxed.id })
-    expect((await store.getDecision(T, noMemo!.id))?.snapshot.result).toMatchObject({ outcome: 'exception', code: 'AMBIGUOUS_MATCH' })
+    const [allocation] = await store.listAllocations({
+      tenantId: T,
+      movementId: toMuxed!.id,
+    })
+    expect(allocation).toMatchObject({
+      expectationId: muxed.id,
+      strategy: 'muxed_id',
+      score: 1,
+    })
+    expect(allocation!.decision).toMatchObject({
+      engineVersion: expect.any(String),
+    })
+    expect((await store.getDecision(T, toMuxed!.id))?.snapshot.result).toMatchObject({
+      outcome: 'allocate',
+      expectationId: muxed.id,
+    })
+    expect((await store.getDecision(T, noMemo!.id))?.snapshot.result).toMatchObject({
+      outcome: 'exception',
+      code: 'AMBIGUOUS_MATCH',
+    })
   })
 
   it('leaves nothing pending and is a no-op when run again', async () => {
@@ -106,7 +153,10 @@ describe('reconcile', () => {
     await ingest(store, payment({ muxedId: 1n }))
     const report = await reconcile({ store, tenantId: T })
     expect(report.exceptions).toEqual({ DUPLICATE_PAYMENT: 1 })
-    const [dup] = await store.listExceptions({ tenantId: T, code: 'DUPLICATE_PAYMENT' })
+    const [dup] = await store.listExceptions({
+      tenantId: T,
+      code: 'DUPLICATE_PAYMENT',
+    })
     expect(dup!.expectationId).toBe(muxed.id)
   })
 
@@ -119,8 +169,15 @@ describe('reconcile', () => {
     const [second] = await ingest(store, payment({ memo: { type: 'text', value: 'INV-2' } }))
     const report = await reconcile({ store, tenantId: T })
     expect(report.exceptions).toEqual({ DUPLICATE_PAYMENT: 1 })
-    const [dup] = await store.listExceptions({ tenantId: T, code: 'DUPLICATE_PAYMENT' })
-    expect(dup).toMatchObject({ movementId: second!.id, expectationId: memo.id, status: 'open' })
+    const [dup] = await store.listExceptions({
+      tenantId: T,
+      code: 'DUPLICATE_PAYMENT',
+    })
+    expect(dup).toMatchObject({
+      movementId: second!.id,
+      expectationId: memo.id,
+      status: 'open',
+    })
     expect(dup!.movementId).not.toBe(first!.id)
     expect((await store.getMovement(T, second!.id))!.disposition).toBe('exception')
 
@@ -128,6 +185,95 @@ describe('reconcile', () => {
     const roles = (await store.listJournalEntries({ tenantId: T })).flatMap((entry) => entry.lines.map((l) => l.role))
     expect(roles).toContain('customer_credit')
     expect(roles).not.toContain('unapplied')
+  })
+
+  it('does not match a Horizon trade leg to an invoice', async () => {
+    const { store } = await invoices()
+    const [tradeLeg] = await ingest(
+      store,
+      payment({
+        source: 'horizon-effects',
+        externalId: 'trade-1:bought',
+        amount: usdc('10'),
+      }),
+    )
+
+    const report = await reconcile({ store, tenantId: T })
+
+    expect(report).toMatchObject({ allocated: 0, ignored: 1, exceptions: {} })
+    expect((await store.getMovement(T, tradeLeg!.id))!.disposition).toBe('ignored')
+    const entries = await store.listJournalEntries({
+      tenantId: T,
+      movementId: tradeLeg!.id,
+    })
+    expect(entries.flatMap((entry) => entry.lines.map((line) => line.role))).toContain('conversion')
+  })
+
+  it('reclassifies an old trade exception once', async () => {
+    const store = new MemoryStore()
+    const [tradeLeg] = await ingest(
+      store,
+      payment({
+        source: 'horizon-effects',
+        externalId: 'trade-2:bought',
+        amount: usdc('10'),
+      }),
+    )
+    await store.transaction(async (tx) => {
+      const exception = await tx.openException({
+        tenantId: T,
+        code: 'UNEXPECTED_CREDIT',
+        movementId: tradeLeg!.id,
+        account: ACCOUNT,
+        amount: usdc('10'),
+        detail: 'Old trade leg was treated as an unexpected receipt.',
+      })
+      await tx.setDisposition(T, tradeLeg!.id, 'exception')
+      await tx.postJournalEntry({
+        tenantId: T,
+        movementId: tradeLeg!.id,
+        postingNo: 1,
+        kind: 'initial',
+        effectiveAt: tradeLeg!.occurredAt,
+        description: 'Received 10.0000000 USDC',
+        lines: [
+          {
+            account: `assets:stellar:testnet:${ACCOUNT}`,
+            role: 'cash',
+            side: 'debit',
+            amount: usdc('10'),
+          },
+          {
+            account: 'liabilities:unapplied-receipts',
+            role: 'unapplied',
+            side: 'credit',
+            amount: usdc('10'),
+            exceptionId: exception.id,
+          },
+        ],
+      })
+    })
+
+    const report = await reconcile({ store, tenantId: T })
+    expect(report).toMatchObject({
+      processed: 1,
+      ignored: 1,
+      exceptions: {},
+      errors: [],
+    })
+    expect(
+      await store.listExceptions({
+        tenantId: T,
+        movementId: tradeLeg!.id,
+        status: 'open',
+      }),
+    ).toEqual([])
+    expect((await store.listJournalEntries({ tenantId: T, movementId: tradeLeg!.id })).map((entry) => entry.kind)).toEqual(['initial', 'reclass'])
+
+    expect(await reconcile({ store, tenantId: T })).toMatchObject({
+      processed: 0,
+      journalEntries: 0,
+    })
   })
 
   it('settles one invoice from several part-payments', async () => {
@@ -145,9 +291,22 @@ describe('reconcile', () => {
   it('matches outgoing payments against payout expectations', async () => {
     const store = new MemoryStore()
     const payout = await store.transaction((tx) =>
-      tx.insertExpectation({ tenantId: T, reference: 'PAYROLL-9', account: ACCOUNT, direction: 'debit', amount: usdc('500') }),
+      tx.insertExpectation({
+        tenantId: T,
+        reference: 'PAYROLL-9',
+        account: ACCOUNT,
+        direction: 'debit',
+        amount: usdc('500'),
+      }),
     )
-    await ingest(store, payment({ direction: 'debit', amount: usdc('500'), memo: { type: 'text', value: 'payroll 9' } }))
+    await ingest(
+      store,
+      payment({
+        direction: 'debit',
+        amount: usdc('500'),
+        memo: { type: 'text', value: 'payroll 9' },
+      }),
+    )
     expect((await reconcile({ store, tenantId: T })).allocated).toBe(1)
     expect((await store.getExpectation(T, payout.id))!.status).toBe('settled')
   })
@@ -170,7 +329,11 @@ describe('reconcile', () => {
         return null
       },
     }
-    const report = await reconcile({ store, tenantId: T, strategies: [exploding, ...DEFAULT_STRATEGIES] })
+    const report = await reconcile({
+      store,
+      tenantId: T,
+      strategies: [exploding, ...DEFAULT_STRATEGIES],
+    })
     expect(report.errors.map((e) => [e.movementId, e.error.message])).toEqual([[bad!.id, 'strategy bug']])
     expect(report.allocated).toBe(1)
     expect((await store.getMovement(T, bad!.id))!.disposition).toBe('pending')

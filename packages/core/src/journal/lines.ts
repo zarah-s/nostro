@@ -15,13 +15,13 @@ import type {
   JournalEntry,
   JournalEntryKind,
   InternalTransferLink,
-  JournalLine,
   LineRole,
   Movement,
   NewJournalEntry,
   NewJournalLine,
   Side,
 } from '../model/index.js'
+import { tradeLeg } from '../model/index.js'
 import type { RefundLink } from '../store/index.js'
 import { refundCoverage } from '../store/refunds.js'
 import { Money, issuerOf } from '../money/index.js'
@@ -74,21 +74,59 @@ export function desiredLines(
       exceptionId: null,
     },
   ]
+  const trade = allocations.length === 0 ? tradeLeg(movement) : null
+  if (trade !== null) {
+    lines.push({
+      role: 'conversion',
+      side: other,
+      amount: movement.amount,
+      expectationId: null,
+      exceptionId: null,
+    })
+    return lines
+  }
   const transfer = transfers.find((link) => link.movementIds.includes(movement.id))
   if (transfer !== null && transfer !== undefined && allocations.length === 0 && refunds.length === 0) {
     const role: LineRole = transfer.sameEntity ? 'in_transit' : credit ? 'due_to' : 'due_from'
-    lines.push({ role, side: other, amount: movement.amount, expectationId: null, exceptionId: null })
+    lines.push({
+      role,
+      side: other,
+      amount: movement.amount,
+      expectationId: null,
+      exceptionId: null,
+    })
     return lines
   }
-  const refund = refunds.find(link => link.refundMovementId === movement.id)
+  const refund = refunds.find((link) => link.refundMovementId === movement.id)
   if (refund) {
-    if (refund.residualAmount.isPositive()) lines.push({role:'refund_clearing',side:'debit',amount:refund.residualAmount,expectationId:null,exceptionId:null})
-    const expense=refund.amount.subtract(refund.residualAmount)
-    if (expense.isPositive()) lines.push({role:'uncategorized_expense',side:'debit',amount:expense,expectationId:null,exceptionId:null})
+    if (refund.residualAmount.isPositive())
+      lines.push({
+        role: 'refund_clearing',
+        side: 'debit',
+        amount: refund.residualAmount,
+        expectationId: null,
+        exceptionId: null,
+      })
+    const expense = refund.amount.subtract(refund.residualAmount)
+    if (expense.isPositive())
+      lines.push({
+        role: 'uncategorized_expense',
+        side: 'debit',
+        amount: expense,
+        expectationId: null,
+        exceptionId: null,
+      })
     return lines
   }
-  const returned=refundCoverage(movement,refunds)
-  if (returned.isPositive()) lines.push({role:'refund_clearing',side:other,amount:returned,expectationId:null,exceptionId:null})
+  const returned = refundCoverage(movement, refunds)
+  if (returned.isPositive())
+    lines.push({
+      role: 'refund_clearing',
+      side: other,
+      amount: returned,
+      expectationId: null,
+      exceptionId: null,
+    })
   let left = movement.amount.subtract(returned)
   for (const a of allocations) {
     lines.push({
@@ -115,13 +153,18 @@ export function desiredLines(
     } else {
       role = 'unexplained'
     }
-    lines.push({ role, side: other, amount: left, expectationId: null, exceptionId: latest?.id ?? null })
+    lines.push({
+      role,
+      side: other,
+      amount: left,
+      expectationId: null,
+      exceptionId: latest?.id ?? null,
+    })
   }
   return lines
 }
 
-const keyOf = (l: { role: LineRole; amount: Money; expectationId?: string | null }) =>
-  `${l.role}|${l.amount.asset}|${l.expectationId ?? ''}`
+const keyOf = (l: { role: LineRole; amount: Money; expectationId?: string | null }) => `${l.role}|${l.amount.asset}|${l.expectationId ?? ''}`
 
 /**
  * What to post so the movement's entries add up to `desired`: per (role,
@@ -142,7 +185,14 @@ export function diffLines(desired: readonly DesiredLine[], existing: readonly Jo
     const k = keyOf(l)
     let s = slots.get(k)
     if (s === undefined) {
-      s = { role: l.role, like: l.amount, expectationId: l.expectationId, exceptionId: null, want: 0n, have: 0n }
+      s = {
+        role: l.role,
+        like: l.amount,
+        expectationId: l.expectationId,
+        exceptionId: null,
+        want: 0n,
+        have: 0n,
+      }
       slots.set(k, s)
     }
     return s
@@ -182,9 +232,7 @@ function label(m: Money): string {
 
 function describe(kind: JournalEntryKind, movement: Movement): string {
   const what =
-    movement.kind === 'fee'
-      ? `Network fee ${label(movement.amount)}`
-      : `${movement.direction === 'credit' ? 'Received' : 'Sent'} ${label(movement.amount)}`
+    movement.kind === 'fee' ? `Network fee ${label(movement.amount)}` : `${movement.direction === 'credit' ? 'Received' : 'Sent'} ${label(movement.amount)}`
   if (kind === 'initial') return what
   return `${kind === 'reclass' ? 'Reclassified' : 'Corrected'}: ${what}`
 }
@@ -223,82 +271,6 @@ export function planPosting(
 ): NewJournalEntry | null {
   const desired = desiredLines(movement, allocations, exceptions, options.refunds, options.transfers)
   if (desired === null) return null
-
-  // Check for trade leg pairs: movements with externalId ending in :sold or :bought
-  // that form a complete trade. When both legs are present, create conversion entries.
-  const tradeLeg = movement.externalId
-  const isTradeLeg = tradeLeg !== null && (/sold$|bought$/.test(tradeLeg))
-  if (isTradeLeg) {
-    const effectId = tradeLeg.replace(/:sold$|:bought$/, '')
-    const partnerSuffix = tradeLeg.endsWith(':sold') ? ':bought' : ':sold'
-    const partnerExternalId = `${effectId}${partnerSuffix}`
-
-    // Look for a matching partner leg in existing entries
-    let partnerLine: JournalLine | null = null
-    for (const entry of existing) {
-      if (entry.description.includes(partnerExternalId)) {
-        partnerLine = entry.lines.find((line) => line.amount.asset !== movement.amount.asset) ?? entry.lines[0] ?? null
-        break
-      }
-    }
-
-    if (partnerLine !== null) {
-      // Conversion pair detected: create conversion entries
-      const soldAmount = movement.amount
-      const boughtAmount = partnerLine.amount
-
-      // Build conversion lines for both assets
-      const conversionLines: NewJournalLine[] = []
-
-      // For the sold leg (debit of sold asset): Cr conversion(sold_asset), Dr cash(sold_asset)
-      // But we need to check the movement direction
-      const isSold = tradeLeg.endsWith(':sold')
-      const soldDirection = isSold ? 'debit' : 'credit'
-      const boughtDirection = isSold ? 'credit' : 'debit'
-
-      // Add conversion line for sold asset
-        conversionLines.push({
-          account: movement.account,
-          entityId: movement.entityId ?? null,
-          role: 'conversion' as const,
-        side: soldDirection,
-        amount: soldAmount,
-        expectationId: null,
-        exceptionId: null,
-      })
-
-      // Add conversion line for bought asset
-        conversionLines.push({
-          account: movement.account,
-          entityId: movement.entityId ?? null,
-          role: 'conversion' as const,
-        side: boughtDirection,
-        amount: boughtAmount,
-        expectationId: null,
-        exceptionId: null,
-      })
-
-      // Check if this entry would be new (different from existing)
-      const existingKey = conversionLines.map((l) => keyOf(l)).join(',')
-      const existingKeys = new Set(
-        existing.flatMap((e) => e.lines.map((l) => keyOf(l)))
-      )
-      if (!existingKeys.has(existingKey)) {
-        const base: NewJournalEntry = {
-          tenantId: movement.tenantId,
-          movementId: movement.id,
-          postingNo: existing.length + 1,
-          kind: 'conversion',
-          description: `Conversion: trade legs ${tradeLeg} and ${partnerExternalId}`,
-          lines: conversionLines,
-        }
-        if (existing.length === 0) {
-          return { ...base, effectiveAt: movement.occurredAt }
-        }
-        return base
-      }
-    }
-  }
 
   const delta = diffLines(desired, existing)
   if (delta.length === 0) return null
@@ -362,12 +334,7 @@ export function planPosting(
     exceptionId: l.exceptionId,
   }))
 
-  const kind: JournalEntryKind =
-    existing.length === 0
-      ? 'initial'
-      : delta.some((l) => l.role === 'cash' || l.role === 'issued')
-        ? 'correction'
-        : 'reclass'
+  const kind: JournalEntryKind = existing.length === 0 ? 'initial' : delta.some((l) => l.role === 'cash' || l.role === 'issued') ? 'correction' : 'reclass'
   const base = {
     tenantId: movement.tenantId,
     movementId: movement.id,

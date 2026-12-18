@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { FixtureSource } from 'nostro-testkit'
-import type { HorizonOperation } from '../src/index.js'
+import type { HorizonEffect, HorizonOperation } from '../src/index.js'
 import type { Movement, NewJournalEntry, NewMovement, Store } from '../src/index.js'
 import { MemoryStore, Money, asset, doctor, postJournal, reconcile } from '../src/index.js'
 
@@ -12,6 +12,7 @@ const testnet = new URL('../../../fixtures/horizon/testnet/', import.meta.url)
 const load = (dir: URL, name: string) =>
   JSON.parse(readFileSync(fileURLToPath(new URL(`${name}.json`, dir)), 'utf8')) as {
     operation: HorizonOperation
+    effects: HorizonEffect[]
   }
 const source = (dir: URL, name: string) => new FixtureSource({ fixture: new URL(`${name}.json`, dir) })
 
@@ -31,6 +32,53 @@ async function entryFor(store: Store, movementId: string) {
 }
 
 describe('issuer journal postings from real records', () => {
+  it('books crossed offer legs independently as conversions', async () => {
+    const fixture = load(pubnet, 'manage-offer-crossed')
+    const replay = source(pubnet, 'manage-offer-crossed')
+    const accounts = [...new Set(fixture.effects.map((effect) => effect.account))]
+    const movements = accounts.flatMap((account) => replay.movementsFor(T, account))
+    const store = new MemoryStore()
+    const { inserted } = await store.transaction((tx) => tx.insertMovements(movements))
+
+    const report = await reconcile({ store, tenantId: T })
+
+    expect(report.exceptions).toEqual({})
+    expect(report.ignored).toBe(inserted.length)
+    for (const movement of inserted) {
+      const entry = await entryFor(store, movement.id)
+      expect(entry.lines.map((line) => line.role)).toEqual(['cash', 'conversion'])
+    }
+    expect((await doctor({ store, tenantId: T })).findings).toEqual([])
+  })
+
+  it('keeps path-payment sender movements on their normal path and converts the offer owner', async () => {
+    const fixture = load(pubnet, 'path-payment-strict-send-orderbook')
+    const replay = source(pubnet, 'path-payment-strict-send-orderbook')
+    const sender = fixture.operation.from!
+    const makerEffect = fixture.effects.find((effect) => effect.type === 'trade' && effect.account !== sender)!
+    const movements = [...replay.movementsFor(T, sender), ...replay.movementsFor(T, makerEffect.account)]
+    const store = new MemoryStore()
+    const { inserted } = await store.transaction((tx) => tx.insertMovements(movements))
+
+    const report = await reconcile({ store, tenantId: T })
+
+    expect(report.exceptions).toEqual({
+      UNEXPECTED_CREDIT: 1,
+      UNEXPECTED_DEBIT: 1,
+    })
+    const senderMovements = inserted.filter((movement) => movement.account === sender)
+    const makerMovements = inserted.filter((movement) => movement.account === makerEffect.account)
+    expect(
+      await Promise.all(
+        senderMovements.map(async (movement) => (await store.getMovement(T, movement.id))!.disposition),
+      ),
+    ).toEqual(['exception', 'exception'])
+    for (const movement of makerMovements) {
+      expect((await store.getMovement(T, movement.id))!.disposition).toBe('ignored')
+      expect((await entryFor(store, movement.id)).lines.map((line) => line.role)).toContain('conversion')
+    }
+  })
+
   it('posts both sides of a mint through deposits received', async () => {
     const fixture = load(pubnet, 'payment-hash-memo')
     const replay = source(pubnet, 'payment-hash-memo')
@@ -44,8 +92,14 @@ describe('issuer journal postings from real records', () => {
     await reconcile({ store, tenantId: T })
     const issuer = await entryFor(store, issuerMovement.id)
     const customer = await entryFor(store, holderMovement.id)
-    expect(roles(issuer)).toEqual([['issued', 'credit'], ['deposit_clearing', 'debit']])
-    expect(roles(customer)).toEqual([['cash', 'debit'], ['deposit_clearing', 'credit']])
+    expect(roles(issuer)).toEqual([
+      ['issued', 'credit'],
+      ['deposit_clearing', 'debit'],
+    ])
+    expect(roles(customer)).toEqual([
+      ['cash', 'debit'],
+      ['deposit_clearing', 'credit'],
+    ])
     expect((await doctor({ store, tenantId: T })).findings).toEqual([])
   })
 
@@ -62,8 +116,14 @@ describe('issuer journal postings from real records', () => {
     await reconcile({ store, tenantId: T })
     const customer = await entryFor(store, holderMovement.id)
     const own = await entryFor(store, issuerMovement.id)
-    expect(roles(customer)).toEqual([['cash', 'credit'], ['redemption_payable', 'debit']])
-    expect(roles(own)).toEqual([['issued', 'debit'], ['redemption_payable', 'credit']])
+    expect(roles(customer)).toEqual([
+      ['cash', 'credit'],
+      ['redemption_payable', 'debit'],
+    ])
+    expect(roles(own)).toEqual([
+      ['issued', 'debit'],
+      ['redemption_payable', 'credit'],
+    ])
     expect((await doctor({ store, tenantId: T })).findings).toEqual([])
   })
 
@@ -82,8 +142,14 @@ describe('issuer journal postings from real records', () => {
     expect(report.exceptions).toEqual({})
     const customer = await entryFor(store, holderMovement.id)
     const own = await entryFor(store, issuerMovement.id)
-    expect(roles(customer)).toEqual([['cash', 'credit'], ['clawback', 'debit']])
-    expect(roles(own)).toEqual([['issued', 'debit'], ['clawback', 'credit']])
+    expect(roles(customer)).toEqual([
+      ['cash', 'credit'],
+      ['clawback', 'debit'],
+    ])
+    expect(roles(own)).toEqual([
+      ['issued', 'debit'],
+      ['clawback', 'credit'],
+    ])
     expect((await doctor({ store, tenantId: T })).findings).toEqual([])
   })
 
@@ -102,8 +168,18 @@ describe('issuer journal postings from real records', () => {
       effectiveAt: recorded.occurredAt,
       description: 'Sent 399981.68 USDC',
       lines: [
-        { account: `assets:stellar:public:${recorded.account}`, role: 'cash', side: 'credit', amount: recorded.amount },
-        { account: 'assets:suspense', role: 'unexplained', side: 'debit', amount: recorded.amount },
+        {
+          account: `assets:stellar:public:${recorded.account}`,
+          role: 'cash',
+          side: 'credit',
+          amount: recorded.amount,
+        },
+        {
+          account: 'assets:suspense',
+          role: 'unexplained',
+          side: 'debit',
+          amount: recorded.amount,
+        },
       ],
     }
     await store.transaction((tx) => tx.postJournalEntry(old))
@@ -111,8 +187,14 @@ describe('issuer journal postings from real records', () => {
     expect(first.posted.reclass).toBe(1)
     const second = await postJournal({ store, tenantId: T })
     expect(second.posted.reclass).toBe(0)
-    const entries = await store.listJournalEntries({ tenantId: T, movementId: recorded.id })
-    expect(roles(entries[1]!)).toEqual([['redemption_payable', 'debit'], ['unexplained', 'credit']])
+    const entries = await store.listJournalEntries({
+      tenantId: T,
+      movementId: recorded.id,
+    })
+    expect(roles(entries[1]!)).toEqual([
+      ['redemption_payable', 'debit'],
+      ['unexplained', 'credit'],
+    ])
     expect(entries[1]!.lines.some((line) => line.role === 'cash')).toBe(false)
     expect((await doctor({ store, tenantId: T })).findings).toEqual([])
   })
@@ -128,8 +210,18 @@ describe('issuer journal postings from real records', () => {
           kind: 'manual',
           description: 'Not a chain fact',
           lines: [
-            { account: 'liabilities:deposits-received', role: 'deposit_clearing', side: 'debit', amount },
-            { account: 'equity:adjustments', role: 'other', side: 'credit', amount },
+            {
+              account: 'liabilities:deposits-received',
+              role: 'deposit_clearing',
+              side: 'debit',
+              amount,
+            },
+            {
+              account: 'equity:adjustments',
+              role: 'other',
+              side: 'credit',
+              amount,
+            },
           ],
         }),
       ),

@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type {
-  Allocation,
-  ExceptionCode,
-  ExceptionRecord,
-  JournalEntry,
-  Movement,
-  NewJournalEntry,
-} from '../src/index.js'
+import type { Allocation, ExceptionCode, ExceptionRecord, JournalEntry, Movement, NewJournalEntry } from '../src/index.js'
 import {
   ConstraintError,
   DEFAULT_CHART,
@@ -98,14 +91,17 @@ function posted(entries: readonly JournalEntry[], n: NewJournalEntry): JournalEn
       effectiveAt: n.effectiveAt ?? new Date('2026-10-12T00:00:00Z'),
       postedAt: new Date('2026-10-12T00:00:00Z'),
       description: n.description,
-      lines: n.lines.map((l) => ({ ...l, expectationId: l.expectationId ?? null, exceptionId: l.exceptionId ?? null })),
+      lines: n.lines.map((l) => ({
+        ...l,
+        expectationId: l.expectationId ?? null,
+        exceptionId: l.exceptionId ?? null,
+      })),
     },
   ]
 }
 
 /** Lines as compact tuples: [side, account, amount, expectationId]. */
-const tuples = (n: NewJournalEntry | null) =>
-  n === null ? null : n.lines.map((l) => [l.side, l.account, l.amount.toString(), l.expectationId ?? null])
+const tuples = (n: NewJournalEntry | null) => (n === null ? null : n.lines.map((l) => [l.side, l.account, l.amount.toString(), l.expectationId ?? null]))
 
 describe('desiredLines and planPosting: one row per matching outcome', () => {
   it('posts nothing for a pending movement', () => {
@@ -116,7 +112,12 @@ describe('desiredLines and planPosting: one row per matching outcome', () => {
 
   it('debits cash and credits receivable for a payment applied to an invoice', () => {
     const plan = planPosting(movement(), [allocation('e1', usdc('10'))], [], [])
-    expect(plan).toMatchObject({ kind: 'initial', postingNo: 1, movementId: 'm1', effectiveAt: OCCURRED })
+    expect(plan).toMatchObject({
+      kind: 'initial',
+      postingNo: 1,
+      movementId: 'm1',
+      effectiveAt: OCCURRED,
+    })
     expect(tuples(plan)).toEqual([
       ['debit', CASH, '10.0000000', null],
       ['credit', 'assets:receivable', '10.0000000', 'e1'],
@@ -174,7 +175,13 @@ describe('desiredLines and planPosting: one row per matching outcome', () => {
   })
 
   it('expenses a network fee', () => {
-    const fee = movement({ kind: 'fee', direction: 'debit', amount: Money.fromRaw(100n, NATIVE), disposition: 'ignored', ignoredReason: 'fee' })
+    const fee = movement({
+      kind: 'fee',
+      direction: 'debit',
+      amount: Money.fromRaw(100n, NATIVE),
+      disposition: 'ignored',
+      ignoredReason: 'fee',
+    })
     const plan = planPosting(fee, [], [], [])
     expect(tuples(plan)).toEqual([
       ['credit', CASH, '0.0000100', null],
@@ -184,13 +191,34 @@ describe('desiredLines and planPosting: one row per matching outcome', () => {
   })
 
   it('posts ignored movements to uncategorized income or expense', () => {
-    const ignored = { disposition: 'ignored' as const, ignoredReason: 'spam airdrop' }
+    const ignored = {
+      disposition: 'ignored' as const,
+      ignoredReason: 'spam airdrop',
+    }
     expect(tuples(planPosting(movement(ignored), [], [], []))![1]).toEqual(['credit', 'income:uncategorized', '10.0000000', null])
-    expect(tuples(planPosting(movement({ ...ignored, direction: 'debit' }), [], [], []))![1]).toEqual([
-      'debit',
-      'expenses:uncategorized',
-      '10.0000000',
-      null,
+    expect(tuples(planPosting(movement({ ...ignored, direction: 'debit' }), [], [], []))![1]).toEqual(['debit', 'expenses:uncategorized', '10.0000000', null])
+  })
+
+  it('posts each Horizon trade leg to conversion in its own asset', () => {
+    const sold = movement({
+      direction: 'debit',
+      externalId: 'trade-1:sold',
+      ignoredReason: 'trade',
+      disposition: 'ignored',
+    })
+    const bought = movement({
+      externalId: 'trade-1:bought',
+      ignoredReason: 'trade',
+      disposition: 'ignored',
+    })
+
+    expect(tuples(planPosting(sold, [], [], []))).toEqual([
+      ['credit', CASH, '10.0000000', null],
+      ['debit', 'equity:conversion', '10.0000000', null],
+    ])
+    expect(tuples(planPosting(bought, [], [], []))).toEqual([
+      ['debit', CASH, '10.0000000', null],
+      ['credit', 'equity:conversion', '10.0000000', null],
     ])
   })
 
@@ -245,13 +273,21 @@ describe('planPosting: later changes are adjustments', () => {
 
   it('does not churn when the chart changes', () => {
     const { m, amb, entries } = unapplied()
-    const chart = { ...DEFAULT_CHART, unapplied: 'liabilities:holding', cash: () => 'assets:bank' }
+    const chart = {
+      ...DEFAULT_CHART,
+      unapplied: 'liabilities:holding',
+      cash: () => 'assets:bank',
+    }
     expect(planPosting(m, [], [amb], entries, { chart })).toBeNull()
   })
 
   it('clears a balance from the account it was posted to, even after a chart change', () => {
     const { amb, entries } = unapplied()
-    const chart = { ...DEFAULT_CHART, unapplied: 'liabilities:holding', receivable: 'assets:ar' }
+    const chart = {
+      ...DEFAULT_CHART,
+      unapplied: 'liabilities:holding',
+      receivable: 'assets:ar',
+    }
     expect(tuples(planPosting(movement(), [allocation('e1', usdc('10'))], [amb], entries, { chart }))).toEqual([
       ['credit', 'assets:ar', '10.0000000', 'e1'],
       ['debit', 'liabilities:unapplied-receipts', '10.0000000', null],
@@ -279,7 +315,12 @@ describe('planPosting: later changes are adjustments', () => {
       description: 'x',
       lines: [
         { account: CASH, role: 'cash', side: 'debit', amount: usdc('4') },
-        { account: 'liabilities:unapplied-receipts', role: 'unapplied', side: 'credit', amount: usdc('4') },
+        {
+          account: 'liabilities:unapplied-receipts',
+          role: 'unapplied',
+          side: 'credit',
+          amount: usdc('4'),
+        },
       ],
     })
     const plan = planPosting(m, [], [exception('MEMO_MISSING')], wrong)
@@ -296,7 +337,12 @@ describe('checkJournalEntry', () => {
     description: 'x',
     lines: [
       { account: CASH, role: 'cash', side: 'debit', amount: usdc('10') },
-      { account: 'assets:receivable', role: 'receivable', side: 'credit', amount: usdc('10') },
+      {
+        account: 'assets:receivable',
+        role: 'receivable',
+        side: 'credit',
+        amount: usdc('10'),
+      },
     ],
     ...over,
   })
@@ -315,12 +361,20 @@ describe('checkJournalEntry', () => {
 
   it('balances each asset on its own, not the total across assets', () => {
     const lines = [
-      { account: CASH, role: 'cash' as const, side: 'debit' as const, amount: usdc('10') },
-      { account: 'x', role: 'unapplied' as const, side: 'credit' as const, amount: Money.parse('10', NATIVE) },
+      {
+        account: CASH,
+        role: 'cash' as const,
+        side: 'debit' as const,
+        amount: usdc('10'),
+      },
+      {
+        account: 'x',
+        role: 'unapplied' as const,
+        side: 'credit' as const,
+        amount: Money.parse('10', NATIVE),
+      },
     ]
-    expect(constraint(() => checkJournalEntry(entry({ lines, movementId: null, postingNo: null }), null, []))).toBe(
-      'journal_unbalanced',
-    )
+    expect(constraint(() => checkJournalEntry(entry({ lines, movementId: null, postingNo: null }), null, []))).toBe('journal_unbalanced')
   })
 
   it('appends only at the next posting number', () => {
@@ -330,8 +384,18 @@ describe('checkJournalEntry', () => {
   it('keeps lines in the movement asset', () => {
     const xlm = Money.parse('1', NATIVE)
     const lines = [
-      { account: CASH, role: 'cash' as const, side: 'debit' as const, amount: xlm },
-      { account: 'x', role: 'unapplied' as const, side: 'credit' as const, amount: xlm },
+      {
+        account: CASH,
+        role: 'cash' as const,
+        side: 'debit' as const,
+        amount: xlm,
+      },
+      {
+        account: 'x',
+        role: 'unapplied' as const,
+        side: 'credit' as const,
+        amount: xlm,
+      },
     ]
     expect(constraint(() => checkJournalEntry(entry({ lines }), movement(), []))).toBe('journal_asset')
   })
@@ -342,7 +406,10 @@ describe('checkJournalEntry', () => {
     const reverse = entry({
       postingNo: 2,
       kind: 'correction',
-      lines: entry().lines.map((l) => ({ ...l, side: l.side === 'debit' ? ('credit' as const) : ('debit' as const) })),
+      lines: entry().lines.map((l) => ({
+        ...l,
+        side: l.side === 'debit' ? ('credit' as const) : ('debit' as const),
+      })),
     })
     expect(constraint(() => checkJournalEntry(reverse, movement(), first))).toBe('accepted')
   })
@@ -383,7 +450,12 @@ describe('assertValidNewJournalEntry', () => {
     [{ lines: [{ ...base.lines[0]!, role: 'bank' }, base.lines[1]] }, 'lines[0].role'],
     [{ lines: [{ ...base.lines[0]!, side: 'left' }, base.lines[1]] }, 'lines[0].side'],
     [{ lines: [{ ...base.lines[0]!, amount: usdc('0') }, base.lines[1]] }, 'lines[0].amount'],
-    [{ lines: [base.lines[0], { ...base.lines[1]!, amount: Money.parse('1', USDC, 6) }] }, 'lines[1].amount'],
+    [
+      {
+        lines: [base.lines[0], { ...base.lines[1]!, amount: Money.parse('1', USDC, 6) }],
+      },
+      'lines[1].amount',
+    ],
     [{ lines: [{ ...base.lines[0]!, account: '' }, base.lines[1]] }, 'lines[0].account'],
   ])('rejects %o', (over, want) => {
     expect(field(over)).toBe(want)
